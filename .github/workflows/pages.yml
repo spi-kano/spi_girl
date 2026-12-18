@@ -1,0 +1,89 @@
+# 新LPの自動公開（GitHub Pages）
+#
+# main に変更が反映されると、下の PUBLISH_FILES に書いたファイルだけを
+# https://spi-kano.github.io/spi_girl/lp-preview/ として公開します。
+# リストにないファイル（制作資料、旧版、別プレビューなど）は公開されません。
+# 公開するファイルを増やすときは、作者の承認を得てから PUBLISH_FILES に追記します。
+
+name: Deploy LP to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # 公開対象（リポジトリ内のパスをそのまま公開URLのパスにします）
+  PUBLISH_FILES: |
+    lp-preview/index.html
+    lp-preview/novel.html
+    lp-preview/kanzaki-memo2.html
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Copy only the listed files
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            if [ ! -f "$f" ]; then
+              echo "::error::公開リストのファイルが見つかりません: $f"
+              exit 1
+            fi
+            cp --parents "$f" _site/
+          done <<< "$PUBLISH_FILES"
+
+      - name: Check local links stay inside the published files
+        run: |
+          set -euo pipefail
+          cd _site
+          status=0
+          while IFS= read -r page; do
+            dir=$(dirname "$page")
+            grep -oE '(src|href)="[^"]*"' "$page" \
+              | sed -E 's/^(src|href)="//; s/"$//' \
+              | grep -vE '^(data:|https?:|//|#|mailto:|tel:|javascript:)' \
+              | sed -E 's/[?#].*$//' | sort -u \
+              | while IFS= read -r ref; do
+                  target="$dir/$ref"
+                  [ -z "$ref" ] || [ "${ref%/}" != "$ref" ] && target="$dir/$ref/index.html"
+                  if [ ! -e "$target" ]; then
+                    echo "::error file=$page::公開対象に含まれないファイルへのリンク: $ref"
+                    exit 1
+                  fi
+                done || status=1
+          done < <(find . -name '*.html' | sed 's|^\./||')
+          exit $status
+
+      - name: List published files
+        run: find _site -type f | sort
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}lp-preview/
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
